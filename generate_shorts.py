@@ -2,7 +2,7 @@
 """
 =============================================================================
 [유튜브 쇼츠 자동 생성 & 업로드 무결 마스터 코드 - generate_shorts.py]
-1. 시트 격리 락: 티스토리 발행 완료('Published') & 쇼츠 미발행(Q열 공백) 행만 포착
+1. 시트 격리 & 중복 곡 차단 락: 이미 쇼츠가 발행된 (가수+곡명) 조합은 전 행 스캔 후 원천 차단
 2. Audio/Video 동기화 락: AudioFileClip 원본 길이 보존 및 EOF 초과 에러 원천 차단
 3. Duration 락: moviepy v1/v2 전 클립(배경/자켓/자막) duration 강제 고정
 4. 업로드 & 웹훅 락: YouTube Data API v3 쇼츠 자동 업로드 후 시트 P/Q열 자동 기록
@@ -65,13 +65,43 @@ def clip_subclip(clip, start_t, end_t):
         return clip.subclipped(start_t, end_t)
     return clip.subclip(start_t, end_t)
 
-# 2. 시트에서 쇼츠 제작 대상 탐색 (블로그 'Published' 완료 + 쇼츠 Q열 미등록 행만 포착 LOCKED)
+def normalize_song_key(artist, title):
+    """괄호 한자/영문 및 공백/특수문자를 제거한 고유 (가수|곡명) 비교 키 생성"""
+    clean_a = re.sub(r'\s*[\(\[\{][^\)\]\}]*[\)\]\}]', '', str(artist))
+    clean_t = re.sub(r'\s*[\(\[\{][^\)\]\}]*[\)\]\}]', '', str(title))
+    key_a = re.sub(r'[^가-힣a-zA-Z0-9]', '', clean_a).lower()
+    key_t = re.sub(r'[^가-힣a-zA-Z0-9]', '', clean_t).lower()
+    return f"{key_a}|{key_t}"
+
+# 2. 시트에서 쇼츠 제작 대상 탐색 (중복 곡 원천 차단 락 적용)
 def fetch_shorts_target_from_sheet():
     print("[시작] '최신곡' 시트에서 쇼츠 제작 대상을 탐색합니다...")
     res = requests.get(f"{CONFIG['SHEET_CSV_URL']}&_t={int(time.time())}", timeout=15)
     res.encoding = 'utf-8'
     rows = list(csv.reader(io.StringIO(res.text)))
 
+    # [1패스] 시트 전체에서 이미 쇼츠가 발행되었거나 처리 중인 (가수+곡명) 키 수집
+    already_published_keys = set()
+    for idx in range(4, len(rows)):
+        row = rows[idx]
+        if len(row) <= 7:
+            continue
+        a = row[2].strip() if len(row) > 2 else ""
+        t = row[3].strip() if len(row) > 3 else ""
+        st = row[7].strip().lower() if len(row) > 7 else ""
+        p_col = row[15].strip() if len(row) > 15 else ""
+        q_col = row[16].strip() if len(row) > 16 else ""
+        if not a or not t:
+            continue
+        if (
+            q_col.startswith("http")
+            or p_col != ""
+            or st.startswith("shorts_done")
+            or st in ("shorts_ready", "shorts_processing", "shorts_duplicate")
+        ):
+            already_published_keys.add(normalize_song_key(a, t))
+
+    # [2패스] 신규 미발행 대상 포착 (이미 발행된 곡과 동일한 가수+곡명이면 스킵)
     for idx in range(4, len(rows)):
         row = rows[idx]
         if len(row) <= 7:
@@ -83,12 +113,18 @@ def fetch_shorts_target_from_sheet():
         melon_url = row[4].strip() if len(row) > 4 else ""
         raw_content = row[6].strip() if len(row) > 6 else ""
         status = row[7].strip() if len(row) > 7 else ""
+        shorts_file = row[15].strip() if len(row) > 15 else ""
         shorts_link = row[16].strip() if len(row) > 16 else ""
 
         if not artist or not title or artist.startswith("http"):
             continue
 
-        if status.lower() == "published" and not shorts_link.startswith("http"):
+        if status.lower() == "published" and not shorts_link.startswith("http") and shorts_file == "":
+            song_key = normalize_song_key(artist, title)
+            if song_key in already_published_keys:
+                print(f"-> [중복 스킵] {idx+1}행 '{artist} - {title}' 곡은 이미 쇼츠로 발행된 이력이 있어 건너뜁니다.")
+                continue
+
             return {
                 "row_idx": idx + 1,
                 "id": row_id,
@@ -152,7 +188,7 @@ def load_korean_font(size):
                 pass
     return ImageFont.load_default()
 
-# 4. MP4 모션 비디오 렌더링 (AudioFileClip 원본 길이 보존 + EOF 초과 원천 차단)
+# 4. MP4 모션 비디오 렌더링 (LOCKED)
 def render_shorts_video(target):
     artist = target["artist"]
     title = target["title"]
@@ -169,7 +205,6 @@ def render_shorts_video(target):
 
     raw_audio = AudioFileClip(tts_path)
     raw_audio_dur = float(raw_audio.duration)
-    # MP3 마지막 프레임(EOF) 초과 읽기를 막기 위해 0.08초 안쪽으로 안전 트리밍
     safe_duration = round(max(raw_audio_dur - 0.08, 3.0), 2)
     safe_audio = clip_subclip(raw_audio, 0, safe_duration)
     composed_audio = CompositeAudioClip([safe_audio])
@@ -291,7 +326,7 @@ def upload_to_youtube_shorts(mp4_path, target):
     print(f"-> [유튜브 쇼츠 업로드 성공] {shorts_url}")
     return video_id, shorts_url
 
-# 6. 구글 시트 웹훅 연동 (쇼츠 완료 상태 업데이트 LOCKED)
+# 6. 구글 시트 웹훅 연동 (LOCKED)
 def update_shorts_status_via_webhook(target, video_id, shorts_url):
     webhook_url = CONFIG["WEBHOOK_URL"].strip()
     if not webhook_url:
