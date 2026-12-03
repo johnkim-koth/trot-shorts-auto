@@ -1,12 +1,10 @@
 # -*- coding: utf-8 -*-
 """
 =============================================================================
-[트로트 자키 라디오 가로형 롱폼 최종 무결점 완성 엔진 - generate_longform.py]
-1. 진행자 브랜딩 고정: '트로트 자키' (KST 홀수일 남성 보이스 / 짝수일 여성 보이스 교대)
-2. 중복 곡 원천 차단: [롱폼방송] 시트 헤더 검증 및 이력 대조 후 미방송 최신곡 우선 선곡
-3. 5060 감성 테마 훅(Hook) 자동 생성: 클릭률(CTR) 극대화 제목 & 0초 오프닝 썸네일 배너
-4. 화면-음성 100% 일치 2중 AI 검수: 화면 자막과 성우 나레이션이 동일한 교정본 사용
-5. 동적 곡 수 동기화 & 유튜브 스팸·API 완벽 방어: 외부 링크 1줄 압축 + 씬 싱크 고정
+[트로트 자키 라디오 가로형 롱폼 최종 확정 엔진 - generate_longform.py]
+- [LOCKED CORE] 발행 성공 검증 완료된 파이프라인(시트 조회·FPS=2 경량 렌더링·Releases·웹훅) 고정
+- [UPDATED 1] 앨범 자켓 3단계 우선 확보: 블로그 본문(G열) <img> -> 티스토리(J열) og:image -> 멜론(E열)
+- [UPDATED 2] 한국어 문법·주술 호응·의미 무결성 AI 최종 검증 강화 + 중복 날짜/'& :' 완전 제거
 =============================================================================
 """
 
@@ -34,6 +32,7 @@ except ImportError:
     from moviepy.editor import ImageClip, AudioFileClip, CompositeVideoClip, CompositeAudioClip, concatenate_videoclips
     from moviepy.audio.AudioClip import AudioArrayClip
 
+# ==================== [LOCKED: 기본 설정 및 초경량 용량 규격] ====================
 SPREADSHEET_ID = "1vF2VhijXr8Yu50E104DOi8GhhmKEmKefkeV7_uHixwk"
 
 CONFIG = {
@@ -55,6 +54,7 @@ CONFIG = {
 
 _JACKET_CACHE = {}
 
+# ==================== [LOCKED: 클립 길이 동기화 및 유틸리티] ====================
 def set_clip_duration(clip, dur):
     dur = round(float(dur), 3)
     if hasattr(clip, "with_duration"):
@@ -75,7 +75,6 @@ def clip_subclip(clip, start_t, end_t):
     return clip.subclip(start_t, end_t)
 
 def build_synced_scene_clip(img_path, mp3_path, pad_sec=0.8):
-    """오디오 트랙과 이미지 프레임의 duration을 단일 값으로 강제 동기화"""
     raw = AudioFileClip(mp3_path)
     safe_voice_dur = round(max(float(raw.duration) - 0.05, 1.5), 3)
     trimmed = clip_subclip(raw, 0, safe_voice_dur)
@@ -111,6 +110,9 @@ def clean_display_name(text):
     cleaned = re.sub(r'\s*[\(\[\{][^\)\]\}]*[\)\]\}]', '', str(text)).strip()
     return sanitize_youtube_text(cleaned if cleaned else str(text).strip())
 
+def clean_tts_title(title):
+    return re.sub(r'[!！\?？]+$', '', str(title or "")).strip()
+
 def normalize_track_key(artist, title):
     return re.sub(r'[^가-힣a-zA-Z0-9]', '', f"{artist}{title}").lower()
 
@@ -121,13 +123,16 @@ def get_korean_count_word(n):
 def josa(word, j1, j2):
     if not word:
         return j1
-    last_char = word.strip()[-1]
+    clean_w = re.sub(r'[!！\?？\.\,\s]+$', '', word.strip())
+    if not clean_w:
+        return j1
+    last_char = clean_w[-1]
     if '가' <= last_char <= '힣':
         has_batchim = (ord(last_char) - 0xAC00) % 28 != 0
         return j1 if has_batchim else j2
     return j1
 
-# 1. 진행자 '트로트 자키' 고정 + 남·여 보이스 일자별 교대 (KST 기준)
+# ==================== [LOCKED: 진행자 설정 및 중복 곡 필터] ====================
 def get_daily_dj_profile():
     kst = datetime.timezone(datetime.timedelta(hours=9))
     now_kst = datetime.datetime.now(kst)
@@ -154,7 +159,6 @@ def get_daily_dj_profile():
             "theme_accent": (253, 164, 175)
         }
 
-# 2. [중복 곡 원천 차단] 구글 시트 '롱폼방송' 탭 헤더 검증 및 기방송 곡 키 수집
 def load_already_broadcasted_keys():
     broadcasted = set()
     url = f"https://docs.google.com/spreadsheets/d/{CONFIG['SPREADSHEET_ID']}/gviz/tq?tqx=out:csv&sheet={urllib.parse.quote('롱폼방송')}"
@@ -180,12 +184,12 @@ def load_already_broadcasted_keys():
                 if a_clean and t_clean:
                     broadcasted.add(normalize_track_key(a_clean, t_clean))
     except Exception as e:
-        print(f"[안내] 롱폼방송 이력 조회 참고(최초 실행 시 정상): {e}", flush=True)
+        print(f"[안내] 롱폼방송 이력 조회 참고: {e}", flush=True)
 
     print(f"-> 기존 [롱폼방송] 이력에서 기방송 {len(broadcasted)}곡 제외 필터 로드 완료", flush=True)
     return broadcasted
 
-# 3. [CTR 부스터] 5060 감성 테마 훅 카피 자동 생성기
+# ==================== [UPDATED: CTR 테마 훅 & 프로필 노이즈 정제] ====================
 def generate_radio_theme_hook(tracks):
     n = len(tracks)
     fallback_hooks = [
@@ -207,6 +211,7 @@ def generate_radio_theme_hook(tracks):
         f"오늘 선곡된 {n}곡({summary_list})에 어울리는 감성적인 라디오 방송 테마 문구를 만들어 주세요.\n"
         f"[규칙]\n"
         f"- 이모지, 꺾쇠(<, >), 따옴표, 물결표(~)는 절대 사용하지 마세요.\n"
+        f"- 한국어 맞춤법과 띄어쓰기가 완벽하고 자연스러운 문장이어야 합니다.\n"
         f"- hook_title: 유튜브 제목 앞부분에 들어갈 5060 세대 공감형 감성 카피 (26자 이내)\n"
         f"- banner: 영상 첫 화면 썸네일 배너에 들어갈 굵고 선명한 한 줄 카피 (반드시 공백 포함 24자 이내)\n"
         f"반드시 JSON 형식으로만 응답하세요:\n"
@@ -238,13 +243,14 @@ def generate_radio_theme_hook(tracks):
 
     return chosen_fb
 
-# 4. 나무위키/시트 원문 노이즈 세탁 및 자연어 프로필 생성
 def clean_wiki_noise(val):
     v = str(val or "").strip()
+    v = re.sub(r'\(\s*\d{4}[\.\-\/]\d{1,2}[\.\-\/]\d{1,2}\s*\)', '', v)
     v = re.sub(r'\(\d+세\)', '', v)
     v = re.sub(r'#\d+', '', v)
     v = re.sub(r'\[\d+\]', '', v)
     v = re.sub(r'&\s*#\d+;?', '', v)
+    v = re.sub(r'\s*&\s*:?\s*', ' ', v)
     v = re.sub(r'(\d{4}년\s*\d{1,2}월\s*\d{1,2}일)\s*\1', r'\1', v)
     v = v.replace("곡재생", " 발표곡 ").replace("~ 현재", "").replace("~현재", "")
     v = re.sub(r'(\d{4})\.(\d{1,2})\.(\d{1,2})', r'\1년 \2월 \3일', v)
@@ -311,7 +317,7 @@ def load_singer_profiles_map():
     print(f"-> '가수 프로필' 탭에서 {len(profile_map)}명 프로필 정제 완료", flush=True)
     return profile_map
 
-# 5. [1차 AI] 저작권 0% 곡 주제 · 정서 요약 및 감상 해설 생성
+# ==================== [UPDATED: 1차 AI 해설 & 2차 한국어 문법·의미 최종 검증] ====================
 def generate_ai_song_interpretation(artist, title, context_text, fallback_album, fallback_highlights):
     api_key = CONFIG["GEMINI_API_KEY"]
     if not api_key:
@@ -323,7 +329,7 @@ def generate_ai_song_interpretation(artist, title, context_text, fallback_album,
         f"[중요 규칙]\n"
         f"- 노래 가사 원문 문장을 절대 그대로 인용하거나 복제하지 마세요.\n"
         f"- 꺾쇠 기호(<, >)나 이모지는 절대 사용하지 마세요.\n"
-        f"- 곡 제목과 참고 정보에서 느껴지는 주제, 인생의 정서, 멜로디 분위기만 제3자 평론 시각으로 따뜻하게 해석해 주세요.\n"
+        f"- 한국어 맞춤법, 띄어쓰기, 주어와 서술어의 호응이 자연스럽고 의미가 명확한 문장으로만 작성하세요.\n"
         f"[참고 정보]: {context_text[:600]}\n\n"
         f"반드시 아래 JSON 형식으로만 응답하세요:\n"
         f'{{"album_commentary": "곡의 주제와 정서를 따뜻하게 해석한 라디오 구어체 2문장 (공백 포함 110~150자)", '
@@ -334,7 +340,7 @@ def generate_ai_song_interpretation(artist, title, context_text, fallback_album,
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.6, "responseMimeType": "application/json"}
+        "generationConfig": {"temperature": 0.55, "responseMimeType": "application/json"}
     }
 
     for attempt in range(2):
@@ -360,8 +366,8 @@ def generate_ai_song_interpretation(artist, title, context_text, fallback_album,
 
     return fallback_album, fallback_highlights
 
-# 6-A. [2차 최종 검수 AI - 통합 곡 검수기] 화면 자막과 나레이션 100% 일치를 위한 프로필+해설 동시 교정
 def proofread_track_bundle_with_ai(artist, title, raw_profile, raw_album):
+    """[2차 최종 AI 검증] 의미 논리성·한국어 문법·주술 호응·조사 정확도 최종 교정"""
     api_key = CONFIG["GEMINI_API_KEY"]
     clean_p = sanitize_youtube_text(re.sub(r'\s+', ' ', raw_profile)).strip()
     clean_a = sanitize_youtube_text(re.sub(r'\s+', ' ', raw_album)).strip()
@@ -369,22 +375,24 @@ def proofread_track_bundle_with_ai(artist, title, raw_profile, raw_album):
         return clean_p, clean_a
 
     prompt = (
-        f"당신은 한국어 라디오 방송 전문 작가이자 AI 성우(TTS) 발음 교정 디렉터입니다.\n"
-        f"가수 '{artist}'의 노래 '{title}' 소개 방송에서 화면 자막과 성우 나레이션에 공통으로 쓰일 두 문단을 최종 검수해 주세요.\n\n"
-        f"[검수 규칙]\n"
-        f"1. 띄어쓰기, 맞춤법, 조사(은/는, 이/가, 을/를)를 완벽히 교정하고 성우가 자연스럽게 호흡할 수 있게 쉼표(,)와 마침표(.)를 배치하세요.\n"
-        f"2. 영문 약어(TOP7 -> 톱 세븐, TV -> 티비)나 어색한 기호/중복 단어/기계적 데이터 문구를 자연스러운 방송 문장으로 고치세요.\n"
-        f"3. 이모지, 꺾쇠(<, >)는 절대 넣지 마세요.\n"
-        f"4. 반드시 아래 JSON 형식으로만 응답하세요:\n"
-        f'{{"profile": "교정된 가수 프로필 문단", "album": "교정된 곡 정서 해설 문단"}}\n\n'
-        f"[원본 profile]: {clean_p}\n"
-        f"[원본 album]: {clean_a}"
+        f"당신은 한국어 국립국어원 어문 규범 전문가이자 라디오 방송 메인 작가입니다.\n"
+        f"가수 '{artist}'의 노래 '{title}' 소개 방송에서 화면 자막과 성우 나레이션에 공통으로 쓰일 두 문단을 최종 검증해 주세요.\n\n"
+        f"[필수 한국어 문법 및 의미 검증 기준]\n"
+        f"1. 문장의 의미가 어색하거나 앞뒤 논리가 맞지 않는 비문(예: 주어와 서술어 불일치, 어색한 피동/사동 표현, 중복 수식)이 있다면 자연스럽고 품격 있는 표준 한국어 문장으로 다듬으세요.\n"
+        f"2. 한국어 맞춤법, 띄어쓰기, 조사(은/는, 이/가, 을/를, 와/과, 으로/로)를 완벽하게 교정하고, 성우가 호흡하기 좋게 쉼표(,)와 마침표(.)를 배치하세요.\n"
+        f"3. 중복된 날짜 표기, 의미 없는 기호(&, #, 괄호), 기계적 데이터 문구, 영문 약어(TOP7 -> 톱 세븐, TV -> 티비)를 자연스러운 한국어 방송 문장으로 교정하세요.\n"
+        f"4. 원래의 사실 관계(가수명, 곡명, 출생, 소속사, 경력, 곡의 정서)는 절대 왜곡하거나 생략하지 마세요.\n"
+        f"5. 이모지, 꺾쇠(<, >)는 절대 넣지 마세요.\n"
+        f"6. 반드시 아래 JSON 형식으로만 응답하세요:\n"
+        f'{{"profile": "문법·의미 검증 완료된 가수 프로필 문단", "album": "문법·의미 검증 완료된 곡 정서 해설 문단"}}\n\n'
+        f"[검증할 profile]: {clean_p}\n"
+        f"[검증할 album]: {clean_a}"
     )
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.25, "responseMimeType": "application/json"}
+        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"}
     }
 
     for attempt in range(2):
@@ -399,43 +407,43 @@ def proofread_track_bundle_with_ai(artist, title, raw_profile, raw_album):
                 rev_p = re.sub(r'\s+([,\.!\?])', r'\1', rev_p)
                 rev_a = re.sub(r'\s+([,\.!\?])', r'\1', rev_a)
 
-                ok_p = int(len(clean_p) * 0.65) <= len(rev_p) <= int(len(clean_p) * 1.30)
-                ok_a = int(len(clean_a) * 0.65) <= len(rev_a) <= int(len(clean_a) * 1.30)
+                ok_p = int(len(clean_p) * 0.65) <= len(rev_p) <= int(len(clean_p) * 1.35)
+                ok_a = int(len(clean_a) * 0.65) <= len(rev_a) <= int(len(clean_a) * 1.35)
                 if ok_p and ok_a:
-                    print(f"   [2차 통합 AI 검수 통과] {artist} - {title} (화면·음성 동기화)", flush=True)
+                    print(f"   [2차 AI 문법·의미 검증 통과] {artist} - {title}", flush=True)
                     time.sleep(1.2)
                     return rev_p, rev_a
             elif res.status_code == 429 and attempt == 0:
                 time.sleep(4.0)
                 continue
         except Exception as e:
-            print(f"   [안내] 2차 통합 검수 폴백 ({artist}-{title}): {e}", flush=True)
+            print(f"   [안내] 2차 AI 검증 폴백 ({artist}-{title}): {e}", flush=True)
             time.sleep(1.2)
 
     return clean_p, clean_a
 
-# 6-B. [2차 최종 검수 AI - 오프닝/클로징 전용]
 def proofread_tts_script_with_ai(raw_script, label="대본"):
+    """[2차 최종 AI 검증] 오프닝/클로징 멘트의 한국어 문법·의미 자연스러움 최종 교정"""
     api_key = CONFIG["GEMINI_API_KEY"]
     cleaned_base = sanitize_youtube_text(re.sub(r'\s+', ' ', raw_script)).strip()
     if not api_key:
         return cleaned_base
 
     prompt = (
-        f"당신은 한국어 라디오 방송 전문 작가이자 AI 성우(TTS) 발음 교정 디렉터입니다.\n"
-        f"아래 라디오 진행 원고를 성우가 실제로 소리 내어 읽을 때 가장 자연스럽고 매끄럽게 들리도록 최종 검수 및 교정해 주세요.\n\n"
-        f"[필수 검수 규칙]\n"
-        f"1. 한국어 맞춤법과 띄어쓰기를 완벽하게 교정하고, 성우가 자연스럽게 숨을 쉬며 읽을 수 있도록 적절한 위치에 쉼표(,)와 마침표(.)를 배치하세요.\n"
-        f"2. 영문 약어나 숫자, 기호가 어색하게 발음되지 않도록 자연스러운 한국어 표기로 다듬으세요.\n"
-        f"3. 문맥상 어색한 조사(은/는, 이/가, 을/를, 이라는/라는)나 중복된 단어를 자연스럽게 고치세요.\n"
-        f"4. 인사말이나 설명 없이 교정 완료된 최종 대본 텍스트만 출력하세요.\n\n"
-        f"[검수할 원고]:\n{cleaned_base}"
+        f"당신은 한국어 국립국어원 어문 규범 전문가이자 라디오 방송 메인 작가입니다.\n"
+        f"아래 라디오 진행 원고의 의미가 어색하거나 한국어 문법에 맞지 않는 부분이 없는지 최종 검증하고 교정해 주세요.\n\n"
+        f"[필수 검증 기준]\n"
+        f"1. 주어와 서술어의 호응, 조사(은/는, 이/가, 을/를, 이라는/라는), 어순이 한국어 문법에 완벽히 맞도록 교정하세요.\n"
+        f"2. 의미가 중복되거나 부자연스러운 번역투·기계적 표현을 따뜻한 라디오 구어체로 다듬으세요.\n"
+        f"3. 성우가 자연스럽게 숨을 쉬며 읽을 수 있도록 적절한 위치에 쉼표(,)와 마침표(.)를 배치하세요.\n"
+        f"4. 설명이나 인사말 없이 교정 완료된 최종 대본 텍스트만 출력하세요.\n\n"
+        f"[검증할 원고]:\n{cleaned_base}"
     )
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.25}
+        "generationConfig": {"temperature": 0.2}
     }
 
     min_len = int(len(cleaned_base) * 0.70)
@@ -448,27 +456,26 @@ def proofread_tts_script_with_ai(raw_script, label="대본"):
                 reviewed = res.json()["candidates"][0]["content"]["parts"][0]["text"]
                 reviewed = sanitize_youtube_text(re.sub(r'\s+', ' ', reviewed)).strip()
                 reviewed = re.sub(r'^["\']|["\']$', '', reviewed).strip()
-                reviewed = re.sub(r'^(네,\s*)?(교정|검수)\s*완료된\s*(최종\s*)?(대본|원고)(입니다|는\s*다음과\s*같습니다)[:\.]?\s*', '', reviewed).strip()
+                reviewed = re.sub(r'^(네,\s*)?(교정|검수|검증)\s*완료된\s*(최종\s*)?(대본|원고)(입니다|는\s*다음과\s*같습니다)[:\.]?\s*', '', reviewed).strip()
                 reviewed = re.sub(r'\s+([,\.!\?])', r'\1', reviewed)
                 if min_len <= len(reviewed) <= max_len:
-                    print(f"   [2차 최종 AI 검수 통과] {label} ({len(reviewed)}자)", flush=True)
+                    print(f"   [2차 AI 문법·의미 검증 통과] {label} ({len(reviewed)}자)", flush=True)
                     time.sleep(1.2)
                     return reviewed
             elif res.status_code == 429 and attempt == 0:
                 time.sleep(4.0)
                 continue
         except Exception as e:
-            print(f"   [안내] 2차 검수 AI 폴백 ({label}): {e}", flush=True)
+            print(f"   [안내] 2차 AI 검증 폴백 ({label}): {e}", flush=True)
             time.sleep(1.2)
 
     return cleaned_base
 
-# 7. 블로그 HTML(G열)에서 정제된 참고 텍스트 및 안전 기본값 추출
 def extract_radio_story_from_html(html_text, artist, title):
     subject_josa = josa(title, "은", "는")
     default_profile = (
-        f"가수 {artist} 님은 깊은 감성과 탄탄한 가창력으로 5060 세대의 마음을 사로잡고 있는 트로트 아티스트입니다. "
-        f"진정성 있는 무대와 호소력 짙은 음색으로 많은 팬들의 사랑을 받고 있습니다."
+        f"가수 {artist} 님은 깊은 감성과 탄탄한 가창력으로 5060 세대의 마음을 사로잡고 있는 실력파 트로트 아티스트입니다. "
+        f"진정성 있는 무대 매너와 호소력 짙은 음색으로 꾸준한 음반 활동을 이어가며 많은 팬들의 사랑을 받고 있습니다."
     )
     default_album = (
         f"오늘 함께 만나볼 곡 '{title}'{subject_josa} 세월의 깊이와 삶의 이야기를 섬세하게 담아낸 명품 트로트입니다. "
@@ -476,7 +483,7 @@ def extract_radio_story_from_html(html_text, artist, title):
     )
     default_highlights = [
         f"{artist} 특유의 호소력 짙은 보이스와 깊은 여운",
-        f"노랫말에 담긴 진심이 마음을 위로하는 '{title}'"
+        f"노랫말에 담긴 진심이 마음을 위로하는 '{clean_tts_title(title)}'"
     ]
 
     plain_context = f"가수 {artist}, 곡명 {title}"
@@ -513,9 +520,9 @@ def extract_radio_story_from_html(html_text, artist, title):
         "highlights": [sanitize_youtube_text(h) for h in final_highlights]
     }
 
-# 8. 시트에서 롱폼 라디오 매거진 수록곡 6곡 추출 (기방송 곡 제외 우선 선곡)
+# ==================== [LOCKED: 시트 데이터 수집 및 선곡] ====================
 def fetch_tracks_for_longform():
-    print("[1/5] 시트에서 라디오 매거진 수록곡을 수집 및 검수합니다...", flush=True)
+    print("[1/5] 시트에서 라디오 매거진 수록곡을 수집 및 검증합니다...", flush=True)
     profile_map = load_singer_profiles_map()
     broadcasted_keys = load_already_broadcasted_keys()
 
@@ -595,16 +602,17 @@ def fetch_tracks_for_longform():
             "artist": artist,
             "title": title,
             "melon_url": item["melon_url"],
+            "raw_html": item["raw_html"],
             "post_url": safe_post_url,
             "profile_story": verified_profile,
             "album_story": verified_album,
             "highlight_lines": story["highlights"]
         })
 
-    print(f"-> 총 {len(selected)}곡 선곡 및 화면·음성 통합 검수 완료: {', '.join([t['artist'] + '-' + t['title'] for t in selected])}", flush=True)
+    print(f"-> 총 {len(selected)}곡 선곡 및 문법·의미 검증 완료: {', '.join([t['artist'] + '-' + t['title'] for t in selected])}", flush=True)
     return selected
 
-# 9. 멜론 고화질 앨범 자켓 확보 + 메모리 캐시
+# ==================== [UPDATED: 블로그 앨범 자켓 3단계 우선 확보] ====================
 def create_vinyl_fallback_art():
     img = Image.new("RGB", (500, 500), (24, 32, 52))
     d = ImageDraw.Draw(img)
@@ -615,23 +623,80 @@ def create_vinyl_fallback_art():
     d.ellipse([238, 238, 262, 262], fill=(24, 32, 52))
     return img
 
-def get_album_jacket_image(artist, title, melon_url):
-    cache_key = f"{artist}_{title}_{melon_url}"
+def _download_valid_pil_image(img_url, headers):
+    if not img_url or not img_url.startswith("http"):
+        return None
+    clean_u = re.sub(r'resize/\d+', 'resize/500', img_url.strip())
+    res = requests.get(clean_u, headers=headers, timeout=8)
+    if res.status_code == 200 and len(res.content) > 2000:
+        im = Image.open(io.BytesIO(res.content)).convert("RGB")
+        w, h = im.size
+        if w >= 150 and h >= 150 and 0.65 <= (w / max(h, 1)) <= 1.55:
+            return im
+    return None
+
+def get_album_jacket_image(track):
+    artist = track["artist"]
+    title = track["title"]
+    cache_key = f"{artist}_{title}"
     if cache_key in _JACKET_CACHE:
         return _JACKET_CACHE[cache_key].copy()
 
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-    try:
-        if melon_url and melon_url.startswith("http"):
-            res = requests.get(melon_url, headers=headers, timeout=6)
-            og = re.search(r'<meta\s+property=["\']og:image["\']\s+content=["\']([^"\']+)["\']', res.text)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    }
+
+    # [1순위] 블로그 발행 본문 HTML(G열) 안의 <img> 태그에서 추출
+    raw_html = track.get("raw_html", "")
+    if raw_html:
+        try:
+            soup = BeautifulSoup(raw_html, "html.parser")
+            for img_tag in soup.find_all("img"):
+                src = (img_tag.get("src") or img_tag.get("data-src") or "").strip()
+                if src.startswith("//"):
+                    src = "https:" + src
+                im = _download_valid_pil_image(src, headers)
+                if im:
+                    print(f"   [자켓 확보: 블로그 본문 HTML] {artist} - {title}", flush=True)
+                    _JACKET_CACHE[cache_key] = im
+                    return im.copy()
+        except Exception:
+            pass
+
+    # [2순위] 이미 발행된 티스토리 포스팅(J열) 대표 썸네일(og:image)에서 추출
+    post_url = track.get("post_url", "")
+    if post_url.startswith("http") and "/tag/" not in post_url and "/manage/" not in post_url:
+        try:
+            p_res = requests.get(post_url, headers=headers, timeout=7)
+            og = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', p_res.text, re.I)
+            if not og:
+                og = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', p_res.text, re.I)
             if og:
-                img_url = re.sub(r'resize/\d+', 'resize/500', og.group(1).split("?")[0])
-                img_res = requests.get(img_url, headers=headers, timeout=7)
-                if img_res.status_code == 200 and len(img_res.content) > 2000:
-                    img = Image.open(io.BytesIO(img_res.content)).convert("RGB")
-                    _JACKET_CACHE[cache_key] = img
-                    return img.copy()
+                im = _download_valid_pil_image(og.group(1), headers)
+                if im:
+                    print(f"   [자켓 확보: 티스토리 대표이미지] {artist} - {title}", flush=True)
+                    _JACKET_CACHE[cache_key] = im
+                    return im.copy()
+        except Exception:
+            pass
+
+    # [3순위] 멜론 URL(E열)에서 og:image 추출 (백업)
+    melon_url = track.get("melon_url", "")
+    try:
+        url_match = re.search(r'(https?://[^\s"\'\)]+)', str(melon_url or ""))
+        target_url = url_match.group(1) if url_match else ""
+        if target_url:
+            m_headers = {**headers, "Referer": "https://www.melon.com/"}
+            res = requests.get(target_url, headers=m_headers, timeout=7)
+            og = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', res.text, re.I)
+            if not og:
+                og = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', res.text, re.I)
+            if og:
+                im = _download_valid_pil_image(og.group(1).split("?")[0], m_headers)
+                if im:
+                    print(f"   [자켓 확보: 멜론 원문] {artist} - {title}", flush=True)
+                    _JACKET_CACHE[cache_key] = im
+                    return im.copy()
     except Exception:
         pass
 
@@ -639,6 +704,7 @@ def get_album_jacket_image(artist, title, melon_url):
     _JACKET_CACHE[cache_key] = fallback_img
     return fallback_img.copy()
 
+# ==================== [LOCKED: 폰트, BGM, TTS, 초경량 영상 렌더링, Releases & 웹훅] ====================
 def load_font(size):
     for p in [
         "/usr/share/fonts/truetype/nanum/NanumBarunGothicBold.ttf",
@@ -652,7 +718,6 @@ def load_font(size):
                 pass
     return ImageFont.load_default()
 
-# 10. 저작권 0% 감성 라디오 배경 BGM 생성기
 def generate_radio_bgm(duration, sample_rate=44100):
     dur = round(float(duration), 3)
     num_samples = int(sample_rate * dur)
@@ -682,7 +747,6 @@ def generate_radio_bgm(duration, sample_rate=44100):
     bgm_clip = AudioArrayClip(stereo, fps=sample_rate)
     return set_clip_duration(bgm_clip, dur)
 
-# 11. Edge-TTS 라디오 음성 생성 (2회 재시도 포함)
 async def _tts_async(text, voice, rate, pitch, out_path):
     comm = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
     await comm.save(out_path)
@@ -698,12 +762,11 @@ def synthesize_dj_voice(text, dj, out_path):
                 raise RuntimeError(f"Edge-TTS 음성 생성 실패: {e}")
             time.sleep(1.5)
 
-# 12. 가로형(1280x720 HD) 라디오 매거진 씬 프레임
 def build_radio_scene_image(dj, tracks, active_idx, mode="PROFILE", step_tag="A", theme_banner=""):
     W, H = CONFIG["VIDEO_W"], CONFIG["VIDEO_H"]
     track_total = len(tracks)
     current_track = tracks[active_idx]
-    jacket = get_album_jacket_image(current_track["artist"], current_track["title"], current_track["melon_url"])
+    jacket = get_album_jacket_image(current_track)
 
     bg = ImageOps.fit(jacket, (W, H), centering=(0.5, 0.5)).filter(ImageFilter.GaussianBlur(radius=25))
     overlay = Image.new("RGBA", (W, H), (12, 16, 28, 195))
@@ -807,11 +870,10 @@ def build_radio_scene_image(dj, tracks, active_idx, mode="PROFILE", step_tag="A"
     canvas.save(out_img, "PNG")
     return out_img
 
-# 13. 전체 라디오 롱폼 초고속 렌더링
 def render_radio_longform(dj, tracks, theme_info):
     track_total = len(tracks)
     count_kor = get_korean_count_word(track_total)
-    print(f"[2/5] 트로트 자키({dj['gender']}) {track_total}곡({track_total * 2 + 2}개 씬) 싱크 고정 롱폼 렌더링 시작...", flush=True)
+    print(f"[2/5] 트로트 자키({dj['gender']}) {track_total}곡({track_total * 2 + 2}개 씬) 초경량 롱폼 렌더링 시작...", flush=True)
     clips = []
     chapters = []
     current_sec = 0.0
@@ -843,12 +905,12 @@ def render_radio_longform(dj, tracks, theme_info):
     for idx, tr in enumerate(tracks):
         print(f"   - [{idx+1}/{track_total}] {tr['artist']} - {tr['title']} 2분할 씬 생성 중...", flush=True)
         ord_label = korean_ordinals[idx] if idx < len(korean_ordinals) else f"{idx + 1}번째"
-        obj_josa = josa(tr["title"], "을", "를")
+        tts_title = clean_tts_title(tr["title"])
+        obj_josa = josa(tts_title, "을", "를")
         track_start_sec = current_sec
 
-        # Part 1: 가수 프로필 집중 코너
         part1_script = (
-            f"{ord_label}로 만나볼 곡은, 가수 {tr['artist']}의 {tr['title']}입니다. "
+            f"{ord_label}로 만나볼 곡은, 가수 {tr['artist']}의 {tts_title}입니다. "
             f"먼저 가수 프로필을 소개해 드릴게요. {tr['profile_story']}"
         )
         p1_mp3 = f"/tmp/dj_track_{idx}_p1.mp3"
@@ -858,11 +920,10 @@ def render_radio_longform(dj, tracks, theme_info):
         clips.append(p1_clip)
         current_sec = round(current_sec + p1_dur, 3)
 
-        # Part 2: 노래 정서 해설 & 감상 포인트 코너
         part2_script = (
             f"이어서 이 노래에 담긴 이야기와 감상 포인트를 함께 살펴보겠습니다. {tr['album_story']} "
-            f"특히 {tr['highlight_lines'][0]}이며, {tr['highlight_lines'][1]}입니다. "
-            f"방금 소개해 드린 {tr['artist']}의 {tr['title']}{obj_josa} 원곡 풀버전으로 감상하시려면, "
+            f"특히 {clean_tts_title(tr['highlight_lines'][0])}이며, {clean_tts_title(tr['highlight_lines'][1])}입니다. "
+            f"방금 소개해 드린 {tr['artist']}의 {tts_title}{obj_josa} 원곡 풀버전으로 감상하시려면, "
             f"저희 채널 홈 재생목록에서 바로 이어 시청하실 수 있습니다."
         )
         p2_mp3 = f"/tmp/dj_track_{idx}_p2.mp3"
@@ -909,15 +970,15 @@ def render_radio_longform(dj, tracks, theme_info):
         audio_fps=44100,
         audio_bitrate="96k",
         preset="ultrafast",
+        ffmpeg_params=["-crf", "28"],
         threads=2,
         logger=None
     )
 
     size_mb = os.path.getsize(out_mp4) / (1024 * 1024)
-    print(f"-> [롱폼 렌더링 완료] 총 길이 {total_dur/60:.1f}분, 용량 {size_mb:.2f}MB ({out_mp4})", flush=True)
+    print(f"-> [초경량 롱폼 렌더링 완료] 총 길이 {total_dur/60:.1f}분, 용량 {size_mb:.2f}MB ({out_mp4})", flush=True)
     return out_mp4, chapters
 
-# 14. GitHub Releases 업로드 및 Apps Script 웹훅 전달
 def publish_release_and_notify_sheet(mp4_path, dj, tracks, chapters, theme_info):
     token = CONFIG["GITHUB_TOKEN"]
     repo = CONFIG["GITHUB_REPOSITORY"]
@@ -1017,7 +1078,7 @@ def publish_release_and_notify_sheet(mp4_path, dj, tracks, chapters, theme_info)
 
 if __name__ == "__main__":
     print("=" * 65, flush=True)
-    print("[트로트 명곡 라운지 - 트로트 자키 최종 무결점 완성 발행 엔진]", flush=True)
+    print("[트로트 명곡 라운지 - 트로트 자키 최종 확정 엔진]", flush=True)
     print("=" * 65, flush=True)
 
     dj_profile = get_daily_dj_profile()
