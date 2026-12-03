@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """
 =============================================================================
-[라디오 인기 전문 DJ 버전 가로형 롱폼 자동 생성 & 업로드 엔진 - generate_longform.py]
+[라디오 전문 DJ 가로형 롱폼 초고속 렌더링 & Releases 연동 엔진 - generate_longform.py]
 1. 남·여 DJ 일자별 자동 교대: KST 홀수일=남성 DJ(인준) / 짝수일=여성 DJ(선희)
-2. '가수 프로필' 시트 직결 연동: 본명·출생·소속사·데뷔·수상경력을 라디오 대본에 자동 반영
-3. MoviePy v1/v2 Duration 완벽 고정: CompositeAudioClip 및 병합 비디오 duration 강제 보장
-4. 원곡 재생목록 & 구독 유도: 멘트·화면 배너·설명란 챕터·재생목록 직링크 완비
+2. '가수 프로필' 시트 직결 연동: 본명·출생·소속사·데뷔·수상경력 자동 반영
+3. 1분 이내 초고속 렌더링 & 25MB 이하 경량화: 1280x720(HD) + FPS=2 최적화
+4. OAuth 토큰 불필요: GitHub Releases 자동 업로드 후 Apps Script 웹훅으로 직결 전송
 =============================================================================
 """
 
@@ -14,6 +14,7 @@ import re
 import csv
 import io
 import time
+import json
 import datetime
 import textwrap
 import asyncio
@@ -31,28 +32,25 @@ except ImportError:
     from moviepy.editor import ImageClip, AudioFileClip, CompositeVideoClip, CompositeAudioClip, concatenate_videoclips
     from moviepy.audio.AudioClip import AudioArrayClip
 
-from google.oauth2.credentials import Credentials
-from google.auth.transport.requests import Request
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
-
 SPREADSHEET_ID = "1vF2VhijXr8Yu50E104DOi8GhhmKEmKefkeV7_uHixwk"
 
 CONFIG = {
     "SPREADSHEET_ID": SPREADSHEET_ID,
     "LATEST_CSV_URL": f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/export?format=csv&gid=0",
-    "YT_CLIENT_ID": os.environ.get("YT_CLIENT_ID", "").strip(),
-    "YT_CLIENT_SECRET": os.environ.get("YT_CLIENT_SECRET", "").strip(),
-    "YT_REFRESH_TOKEN": os.environ.get("YT_REFRESH_TOKEN", "").strip(),
-    "VIDEO_W": 1920,
-    "VIDEO_H": 1080,
-    "FPS": 12,
+    "WEBHOOK_URL": os.environ.get(
+        "GOOGLE_WEBHOOK_URL",
+        "https://script.google.com/macros/s/AKfycbwE_RYrGAlULk2rfju5aSbdBcotjzBV-Kgr4WWVuGL5TWLVCkccX6Caz7Txu1QjSvDGpQ/exec"
+    ).strip(),
+    "GITHUB_TOKEN": os.environ.get("GITHUB_TOKEN", "").strip(),
+    "GITHUB_REPOSITORY": os.environ.get("GITHUB_REPOSITORY", "johnkim-koth/trot-shorts-auto").strip(),
+    "VIDEO_W": 1280,
+    "VIDEO_H": 720,
+    "FPS": 2,
     "TRACK_COUNT": 6,
     "BLOG_URL": "https://trotmusic.tistory.com"
 }
 
 def set_clip_duration(clip, dur):
-    """moviepy v1/v2 모두 오디오·비디오 클립의 duration 속성을 100% 보장"""
     dur = round(float(dur), 3)
     if hasattr(clip, "with_duration"):
         clip = clip.with_duration(dur)
@@ -72,7 +70,6 @@ def clip_subclip(clip, start_t, end_t):
     return clip.subclip(start_t, end_t)
 
 def load_safe_audio(mp3_path, pad_sec=1.0):
-    """MP3 EOF 초과 읽기를 방지하고 정확한 duration이 설정된 오디오 클립 반환"""
     raw = AudioFileClip(mp3_path)
     safe_voice_dur = round(max(float(raw.duration) - 0.05, 1.5), 3)
     trimmed = clip_subclip(raw, 0, safe_voice_dur)
@@ -161,9 +158,9 @@ def load_singer_profiles_map():
     print(f"-> '가수 프로필' 탭에서 {len(profile_map)}명 프로필 매칭 준비 완료")
     return profile_map
 
-# 3. 시트에서 롱폼 라디오 매거진 수록곡 6곡 추출 ('가수 프로필' + '최신곡' 결합)
+# 3. 시트에서 롱폼 라디오 매거진 수록곡 6곡 추출
 def fetch_tracks_for_longform():
-    print("[1/5] 시트에서 라디오 매거진 수록곡을 수집합니다...")
+    print("[1/5] 시트에서 라디오 매거진 수록곡을 수집합니다...", flush=True)
     profile_map = load_singer_profiles_map()
 
     res = requests.get(f"{CONFIG['LATEST_CSV_URL']}&_t={int(time.time())}", timeout=15)
@@ -211,7 +208,7 @@ def fetch_tracks_for_longform():
 
     selected = candidates[-CONFIG["TRACK_COUNT"]:]
     selected.reverse()
-    print(f"-> 총 {len(selected)}곡 선곡 완료: {', '.join([t['artist'] + '-' + t['title'] for t in selected])}")
+    print(f"-> 총 {len(selected)}곡 선곡 완료: {', '.join([t['artist'] + '-' + t['title'] for t in selected])}", flush=True)
     return selected
 
 # 4. 블로그 HTML(G열)에서 앨범 소개 · 핵심 가사 추출
@@ -268,17 +265,17 @@ def get_album_jacket_image(artist, title, melon_url):
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
         if melon_url and melon_url.startswith("http"):
-            res = requests.get(melon_url, headers=headers, timeout=7)
+            res = requests.get(melon_url, headers=headers, timeout=6)
             og = re.search(r'<meta\s+property=["\']og:image["\']\s+content=["\']([^"\']+)["\']', res.text)
             if og:
                 img_url = re.sub(r'resize/\d+', 'resize/500', og.group(1).split("?")[0])
-                img_res = requests.get(img_url, headers=headers, timeout=8)
+                img_res = requests.get(img_url, headers=headers, timeout=7)
                 if img_res.status_code == 200 and len(img_res.content) > 2000:
                     return Image.open(io.BytesIO(img_res.content)).convert("RGB")
     except Exception:
         pass
 
-    return Image.new("RGB", (600, 600), (35, 45, 68))
+    return Image.new("RGB", (500, 500), (35, 45, 68))
 
 def load_font(size):
     for p in [
@@ -293,7 +290,7 @@ def load_font(size):
                 pass
     return ImageFont.load_default()
 
-# 6. 저작권 0% 감성 라디오 배경 BGM 생성기 (duration 강제 고정)
+# 6. 저작권 0% 감성 라디오 배경 BGM 생성기
 def generate_radio_bgm(duration, sample_rate=44100):
     dur = round(float(duration), 3)
     num_samples = int(sample_rate * dur)
@@ -331,54 +328,54 @@ async def _tts_async(text, voice, rate, pitch, out_path):
 def synthesize_dj_voice(text, dj, out_path):
     asyncio.run(_tts_async(text, dj["voice"], dj["rate"], dj["pitch"], out_path))
 
-# 8. 가로형(1920x1080) 라디오 매거진 씬 프레임 제작
+# 8. 가로형(1280x720 HD) 라디오 매거진 씬 프레임 제작
 def build_radio_scene_image(dj, tracks, active_idx, mode="TRACK"):
     W, H = CONFIG["VIDEO_W"], CONFIG["VIDEO_H"]
     current_track = tracks[active_idx]
     jacket = get_album_jacket_image(current_track["artist"], current_track["title"], current_track["melon_url"])
 
-    bg = ImageOps.fit(jacket, (W, H), centering=(0.5, 0.5)).filter(ImageFilter.GaussianBlur(radius=35))
+    bg = ImageOps.fit(jacket, (W, H), centering=(0.5, 0.5)).filter(ImageFilter.GaussianBlur(radius=25))
     overlay = Image.new("RGBA", (W, H), (12, 16, 28, 195))
     canvas = Image.alpha_composite(bg.convert("RGBA"), overlay).convert("RGB")
     draw = ImageDraw.Draw(canvas)
 
-    f_top = load_font(30)
-    f_title = load_font(48)
-    f_artist = load_font(36)
-    f_body = load_font(28)
-    f_lyric = load_font(32)
-    f_list = load_font(26)
-    f_footer = load_font(28)
+    f_top = load_font(20)
+    f_title = load_font(32)
+    f_artist = load_font(24)
+    f_body = load_font(19)
+    f_lyric = load_font(22)
+    f_list = load_font(17)
+    f_footer = load_font(19)
 
     # 상단 라디오 방송국 헤더 바
-    draw.rounded_rectangle([50, 35, 1870, 95], radius=18, fill=(25, 34, 56), outline=dj["theme_accent"], width=2)
-    draw.text((80, 65), dj["badge_text"], font=f_top, fill=dj["theme_accent"], anchor="lm")
-    draw.text((1840, 65), f"TRACK {active_idx + 1} / {len(tracks)}", font=f_top, fill=(255, 255, 255), anchor="rm")
+    draw.rounded_rectangle([32, 22, 1248, 64], radius=12, fill=(25, 34, 56), outline=dj["theme_accent"], width=2)
+    draw.text((52, 43), dj["badge_text"], font=f_top, fill=dj["theme_accent"], anchor="lm")
+    draw.text((1228, 43), f"TRACK {active_idx + 1} / {len(tracks)}", font=f_top, fill=(255, 255, 255), anchor="rm")
 
-    # 좌측: 대형 앨범 자켓 카드 (460x460)
-    j_size = 460
+    # 좌측: 앨범 자켓 카드 (306x306)
+    j_size = 306
     jacket_fit = ImageOps.fit(jacket, (j_size, j_size), centering=(0.5, 0.5))
-    draw.rounded_rectangle([62, 132, 62 + j_size + 16, 132 + j_size + 16], radius=24, fill=dj["theme_accent"])
-    canvas.paste(jacket_fit, (70, 140))
+    draw.rounded_rectangle([40, 88, 40 + j_size + 12, 88 + j_size + 12], radius=16, fill=dj["theme_accent"])
+    canvas.paste(jacket_fit, (46, 94))
 
-    # 좌측 하단: 오늘의 선곡표 (트랙리스트)
-    draw.rounded_rectangle([62, 630, 538, 955], radius=18, fill=(20, 27, 45))
-    draw.text((85, 660), "📋 오늘의 라디오 선곡표", font=f_top, fill=dj["theme_accent"], anchor="lm")
+    # 좌측 하단: 오늘의 선곡표
+    draw.rounded_rectangle([40, 420, 358, 636], radius=12, fill=(20, 27, 45))
+    draw.text((56, 440), "📋 오늘의 라디오 선곡표", font=f_top, fill=dj["theme_accent"], anchor="lm")
     for idx, tr in enumerate(tracks):
-        y = 705 + idx * 40
+        y = 470 + idx * 27
         is_now = (idx == active_idx)
         prefix = "▶ " if is_now else f"{idx + 1}. "
         label = f"{prefix}{tr['artist']} - {tr['title']}"
         if len(label) > 22:
             label = label[:21] + "…"
         color = (255, 235, 90) if is_now else (190, 200, 220)
-        draw.text((85, y), label, font=f_list, fill=color, anchor="lm")
+        draw.text((56, y), label, font=f_list, fill=color, anchor="lm")
 
-    # 우측 메인 패널: 가수 프로필 · 앨범 소개 · 핵심 가사
-    draw.rounded_rectangle([575, 132, 1870, 955], radius=24, fill=(22, 30, 50))
+    # 우측 메인 패널
+    draw.rounded_rectangle([382, 88, 1248, 636], radius=16, fill=(22, 30, 50))
 
     if mode == "OPENING":
-        draw.text((620, 200), f"🎙️ {dj['dj_name']}의 트로트 명곡 라운지 오프닝", font=f_title, fill=(255, 255, 255), anchor="lm")
+        draw.text((412, 135), f"🎙️ {dj['dj_name']}의 트로트 명곡 라운지 오프닝", font=f_title, fill=(255, 255, 255), anchor="lm")
         intro_lines = [
             "오늘 준비한 6명의 명품 트로트 가수 프로필과 앨범 해설을 들려드립니다.",
             "소개해 드리는 모든 곡의 공식 원곡 라이브와 풀버전 음원은",
@@ -386,28 +383,28 @@ def build_radio_scene_image(dj, tracks, active_idx, mode="TRACK"):
             "편안한 마음으로 끝까지 함께해 주시고 [구독]과 [좋아요] 부탁드립니다!"
         ]
         for i, ln in enumerate(intro_lines):
-            draw.text((620, 310 + i * 65), ln, font=f_lyric, fill=(235, 242, 255), anchor="lm")
+            draw.text((412, 208 + i * 44), ln, font=f_lyric, fill=(235, 242, 255), anchor="lm")
     else:
-        draw.text((620, 185), f"0{active_idx + 1}. {current_track['title']}", font=f_title, fill=(255, 255, 255), anchor="lm")
-        draw.text((620, 245), f"가수 : {current_track['artist']}", font=f_artist, fill=dj["theme_accent"], anchor="lm")
+        draw.text((412, 124), f"0{active_idx + 1}. {current_track['title']}", font=f_title, fill=(255, 255, 255), anchor="lm")
+        draw.text((412, 164), f"가수 : {current_track['artist']}", font=f_artist, fill=dj["theme_accent"], anchor="lm")
 
-        draw.rounded_rectangle([615, 290, 1830, 620], radius=18, fill=(32, 43, 70))
-        draw.text((645, 325), "👤 가수 프로필 & 앨범 소개", font=f_top, fill=(147, 197, 253), anchor="lm")
+        draw.rounded_rectangle([408, 194, 1222, 414], radius=12, fill=(32, 43, 70))
+        draw.text((428, 218), "👤 가수 프로필 & 앨범 소개", font=f_top, fill=(147, 197, 253), anchor="lm")
 
         combined_story = f"{current_track['profile_story']} {current_track['album_story']}"
         wrapped_story = textwrap.wrap(combined_story, width=44)[:5]
         for i, line in enumerate(wrapped_story):
-            draw.text((645, 375 + i * 45), line, font=f_body, fill=(240, 244, 255), anchor="lm")
+            draw.text((428, 252 + i * 30), line, font=f_body, fill=(240, 244, 255), anchor="lm")
 
-        draw.rounded_rectangle([615, 650, 1830, 915], radius=18, fill=(38, 28, 48), outline=dj["theme_accent"], width=2)
-        draw.text((645, 690), "✍️ 오늘의 감성 핵심 가사", font=f_top, fill=dj["theme_accent"], anchor="lm")
-        draw.text((645, 760), f"“ {current_track['lyrics_lines'][0]} ”", font=f_lyric, fill=(255, 255, 255), anchor="lm")
-        draw.text((645, 830), f"“ {current_track['lyrics_lines'][1]} ”", font=f_lyric, fill=(255, 240, 180), anchor="lm")
+        draw.rounded_rectangle([408, 434, 1222, 610], radius=12, fill=(38, 28, 48), outline=dj["theme_accent"], width=2)
+        draw.text((428, 460), "✍️ 오늘의 감성 핵심 가사", font=f_top, fill=dj["theme_accent"], anchor="lm")
+        draw.text((428, 508), f"“ {current_track['lyrics_lines'][0]} ”", font=f_lyric, fill=(255, 255, 255), anchor="lm")
+        draw.text((428, 554), f"“ {current_track['lyrics_lines'][1]} ”", font=f_lyric, fill=(255, 240, 180), anchor="lm")
 
     # 하단 고정 전환 배너
-    draw.rounded_rectangle([50, 980, 1870, 1045], radius=16, fill=(190, 30, 50))
+    draw.rounded_rectangle([32, 652, 1248, 698], radius=12, fill=(190, 30, 50))
     draw.text(
-        (960, 1012),
+        (640, 675),
         "🎧 방금 들으신 곡의 [원곡 풀버전 & 공식 무대]는 채널 홈 [재생목록]에서 바로 시청하실 수 있습니다! (구독·좋아요 감사드립니다)",
         font=f_footer,
         fill=(255, 255, 255),
@@ -418,9 +415,9 @@ def build_radio_scene_image(dj, tracks, active_idx, mode="TRACK"):
     canvas.save(out_img, "PNG")
     return out_img
 
-# 9. 전체 라디오 롱폼 렌더링 및 유튜브 챕터(타임스탬프) 생성 (Duration 100% 강제 고정)
+# 9. 전체 라디오 롱폼 초고속 렌더링
 def render_radio_longform(dj, tracks):
-    print(f"[2/5] {dj['dj_name']}({dj['gender']}) 버전 오디오 및 가로형 롱폼 렌더링 시작...")
+    print(f"[2/5] {dj['dj_name']}({dj['gender']}) 버전 오디오 및 가로형 롱폼 렌더링 시작...", flush=True)
     clips = []
     chapters = []
     current_sec = 0.0
@@ -430,7 +427,7 @@ def render_radio_longform(dj, tracks):
         s = int(sec % 60)
         return f"{m:02d}:{s:02d}"
 
-    # 1) DJ 오프닝 씬
+    # 1) DJ 오프닝
     artist_names = ", ".join([t["artist"] for t in tracks])
     opening_script = (
         f"안녕하세요, 여러분의 마음을 따뜻하게 채워드리는 트로트 명곡 라운지, {dj['dj_name']}입니다. "
@@ -443,15 +440,14 @@ def render_radio_longform(dj, tracks):
     synthesize_dj_voice(opening_script, dj, op_mp3)
     op_audio, op_dur = load_safe_audio(op_mp3, pad_sec=1.0)
     op_img = build_radio_scene_image(dj, tracks, 0, mode="OPENING")
-    op_clip = set_clip_audio(set_clip_duration(ImageClip(op_img), op_dur), op_audio)
-    op_clip = set_clip_duration(op_clip, op_dur)
+    op_clip = set_clip_duration(set_clip_audio(set_clip_duration(ImageClip(op_img), op_dur), op_audio), op_dur)
     clips.append(op_clip)
     chapters.append(f"{format_ts(current_sec)} {dj['dj_name']} 오프닝 & 오늘의 선곡 안내")
     current_sec += op_dur
 
     # 2) 곡별 라디오 코너
     for idx, tr in enumerate(tracks):
-        print(f"   - [{idx+1}/{len(tracks)}] {tr['artist']} - {tr['title']} 라디오 코너 생성 중...")
+        print(f"   - [{idx+1}/{len(tracks)}] {tr['artist']} - {tr['title']} 라디오 코너 생성 중...", flush=True)
         track_script = (
             f"{idx + 1}번째로 만나볼 곡은, 가수 {tr['artist']}의 {tr['title']}입니다. "
             f"먼저 가수 프로필을 소개해 드릴게요. {tr['profile_story']} "
@@ -465,14 +461,13 @@ def render_radio_longform(dj, tracks):
         tr_audio, tr_dur = load_safe_audio(tr_mp3, pad_sec=1.2)
 
         tr_img = build_radio_scene_image(dj, tracks, idx, mode="TRACK")
-        tr_clip = set_clip_audio(set_clip_duration(ImageClip(tr_img), tr_dur), tr_audio)
-        tr_clip = set_clip_duration(tr_clip, tr_dur)
+        tr_clip = set_clip_duration(set_clip_audio(set_clip_duration(ImageClip(tr_img), tr_dur), tr_audio), tr_dur)
         clips.append(tr_clip)
 
         chapters.append(f"{format_ts(current_sec)} {idx + 1}. {tr['artist']} - {tr['title']} (프로필 & 앨범 소개)")
         current_sec += tr_dur
 
-    # 3) DJ 클로징 씬
+    # 3) DJ 클로징
     closing_script = (
         f"오늘 {dj['dj_name']}와 함께한 트로트 명곡 라운지, 어떠셨나요? "
         f"오늘 소개해 드린 모든 쇼츠와 앨범의 원곡 무대는 채널 홈 재생목록에서 언제든 다시 시청하실 수 있습니다. "
@@ -482,25 +477,20 @@ def render_radio_longform(dj, tracks):
     synthesize_dj_voice(closing_script, dj, cl_mp3)
     cl_audio, cl_dur = load_safe_audio(cl_mp3, pad_sec=1.5)
     cl_img = build_radio_scene_image(dj, tracks, len(tracks) - 1, mode="OPENING")
-    cl_clip = set_clip_audio(set_clip_duration(ImageClip(cl_img), cl_dur), cl_audio)
-    cl_clip = set_clip_duration(cl_clip, cl_dur)
+    cl_clip = set_clip_duration(set_clip_audio(set_clip_duration(ImageClip(cl_img), cl_dur), cl_audio), cl_dur)
     clips.append(cl_clip)
     chapters.append(f"{format_ts(current_sec)} {dj['dj_name']} 클로징 & 원곡 재생목록 안내")
     current_sec += cl_dur
 
-    print("[3/5] 전체 트랙 병합 및 감성 라디오 배경 BGM 믹싱 중...")
+    print("[3/5] 전체 트랙 병합 및 감성 라디오 배경 BGM 믹싱 중...", flush=True)
     total_dur = round(current_sec, 3)
-    merged_video = concatenate_videoclips(clips, method="compose")
-    merged_video = set_clip_duration(merged_video, total_dur)
+    merged_video = set_clip_duration(concatenate_videoclips(clips, method="compose"), total_dur)
 
     bgm_audio = generate_radio_bgm(total_dur)
     voice_track = set_clip_duration(merged_video.audio, total_dur)
 
-    final_audio = CompositeAudioClip([bgm_audio, voice_track])
-    final_audio = set_clip_duration(final_audio, total_dur)
-
-    final_video = set_clip_audio(merged_video, final_audio)
-    final_video = set_clip_duration(final_video, total_dur)
+    final_audio = set_clip_duration(CompositeAudioClip([bgm_audio, voice_track]), total_dur)
+    final_video = set_clip_duration(set_clip_audio(merged_video, final_audio), total_dur)
 
     out_mp4 = "/tmp/radio_longform.mp4"
     final_video.write_videofile(
@@ -509,35 +499,72 @@ def render_radio_longform(dj, tracks):
         codec="libx264",
         audio_codec="aac",
         audio_fps=44100,
+        audio_bitrate="96k",
         preset="ultrafast",
         threads=2,
         logger=None
     )
 
-    print(f"-> [롱폼 렌더링 완료] 총 길이 {total_dur/60:.1f}분 ({out_mp4})")
+    size_mb = os.path.getsize(out_mp4) / (1024 * 1024)
+    print(f"-> [롱폼 렌더링 완료] 총 길이 {total_dur/60:.1f}분, 용량 {size_mb:.2f}MB ({out_mp4})", flush=True)
     return out_mp4, chapters
 
-# 10. 유튜브 롱폼 업로드
-def upload_longform_to_youtube(mp4_path, dj, tracks, chapters):
-    if not all([CONFIG["YT_CLIENT_ID"], CONFIG["YT_CLIENT_SECRET"], CONFIG["YT_REFRESH_TOKEN"]]):
-        print("-> [경고] YouTube API 인증 정보가 비어 있습니다.")
-        return ""
-
-    creds = Credentials(
-        token=None,
-        refresh_token=CONFIG["YT_REFRESH_TOKEN"],
-        token_uri="https://oauth2.googleapis.com/token",
-        client_id=CONFIG["YT_CLIENT_ID"],
-        client_secret=CONFIG["YT_CLIENT_SECRET"],
-        scopes=["https://www.googleapis.com/auth/youtube.upload"]
-    )
-    creds.refresh(Request())
-    youtube = build("youtube", "v3", credentials=creds)
+# 10. GitHub Releases 업로드 및 Apps Script 웹훅 전달 (OAuth 토큰 불필요!)
+def publish_release_and_notify_sheet(mp4_path, dj, tracks, chapters):
+    token = CONFIG["GITHUB_TOKEN"]
+    repo = CONFIG["GITHUB_REPOSITORY"]
+    if not token:
+        print("-> [오류] GITHUB_TOKEN이 없습니다.", flush=True)
+        return
 
     kst = datetime.timezone(datetime.timedelta(hours=9))
-    date_label = datetime.datetime.now(kst).strftime("%m월 %d일")
-    singers_head = "·".join([t["artist"] for t in tracks[:5]])
+    now_kst = datetime.datetime.now(kst)
+    tag_name = f"longform-{now_kst.strftime('%Y%m%d-%H%M%S')}"
+    asset_name = f"radio_longform_{now_kst.strftime('%Y%m%d_%H%M')}.mp4"
 
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json"
+    }
+
+    print("[4/5] GitHub Releases 임시 저장소에 MP4 업로드 중...", flush=True)
+    rel_res = requests.post(
+        f"https://api.github.com/repos/{repo}/releases",
+        headers=headers,
+        json={
+            "tag_name": tag_name,
+            "name": f"Radio DJ Longform {now_kst.strftime('%Y-%m-%d %H:%M')}",
+            "body": "Auto-generated Radio DJ Longform for YouTube Upload",
+            "draft": False,
+            "prerelease": True
+        },
+        timeout=20
+    )
+    rel_data = rel_res.json()
+    upload_url = rel_data.get("upload_url", "").split("{")[0]
+    if not upload_url:
+        raise RuntimeError(f"Release 생성 실패: {rel_data}")
+
+    with open(mp4_path, "rb") as f:
+        up_res = requests.post(
+            f"{upload_url}?name={asset_name}",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "video/mp4"
+            },
+            data=f,
+            timeout=120
+        )
+    up_data = up_res.json()
+    download_url = up_data.get("browser_download_url", "")
+    if not download_url:
+        raise RuntimeError(f"에셋 업로드 실패: {up_data}")
+
+    print(f"-> Releases 업로드 완료: {download_url}", flush=True)
+
+    # 유튜브 메타데이터 구성 후 Apps Script 웹훅으로 전송
+    date_label = now_kst.strftime("%m월 %d일")
+    singers_head = "·".join([t["artist"] for t in tracks[:5]])
     yt_title = f"[라디오 트로트 매거진] {singers_head} 명곡 모음 | {dj['dj_name']}의 가수 프로필 & 앨범 해설 ({date_label})"[:98]
 
     chapter_text = "\n".join(chapters)
@@ -556,43 +583,32 @@ def upload_longform_to_youtube(mp4_path, dj, tracks, chapters):
         f"#트로트라디오 #트로트명곡 #트로트모음 #가수프로필 #5060트로트 #성인가요 #트로트신곡"
     )
 
-    tags = [t["artist"] for t in tracks] + [t["title"] for t in tracks] + [
-        "트로트라디오", "트로트모음", "트로트명곡", "5060음악", "성인가요", "가수프로필"
-    ]
-
-    body = {
-        "snippet": {
-            "title": yt_title,
-            "description": yt_desc,
-            "tags": tags[:25],
-            "categoryId": "10"
-        },
-        "status": {
-            "privacyStatus": "public",
-            "selfDeclaredMadeForKids": False
-        }
+    payload = {
+        "action": "queue_longform",
+        "dj_name": dj["dj_name"],
+        "singers": ", ".join([t["artist"] for t in tracks]),
+        "yt_title": yt_title,
+        "yt_desc": yt_desc,
+        "tags": ",".join([t["artist"] for t in tracks] + ["트로트라디오", "트로트명곡", "트로트모음", "5060음악", "가수프로필"]),
+        "video_url": download_url
     }
 
-    print("[4/5] 유튜브 서버로 라디오 롱폼 업로드 중...")
-    media = MediaFileUpload(mp4_path, chunksize=5 * 1024 * 1024, resumable=True, mimetype="video/mp4")
-    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-    response = req.execute()
-    vid = response.get("id", "")
-    print(f"🎉 [5/5] 라디오 롱폼 업로드 성공! https://www.youtube.com/watch?v={vid}")
-    return vid
+    print("[5/5] 구글 시트 [롱폼방송] 대기열에 자동 등록 중...", flush=True)
+    wh_res = requests.post(CONFIG["WEBHOOK_URL"], json=payload, headers={"Content-Type": "application/json"}, timeout=20)
+    print(f"🎉 [완료] 시트 등록 응답: {wh_res.text}", flush=True)
 
 if __name__ == "__main__":
-    print("=" * 65)
-    print("[트로트 명곡 라운지 - 남·여 교대 전문 DJ 롱폼 자동 발행 엔진]")
-    print("=" * 65)
+    print("=" * 65, flush=True)
+    print("[트로트 명곡 라운지 - 남·여 교대 전문 DJ 롱폼 초고속 자동 발행 엔진]", flush=True)
+    print("=" * 65, flush=True)
 
     dj_profile = get_daily_dj_profile()
-    print(f"🎙️ 오늘의 배정 DJ: {dj_profile['dj_name']} ({dj_profile['voice']})")
+    print(f"🎙️ 오늘의 배정 DJ: {dj_profile['dj_name']} ({dj_profile['voice']})", flush=True)
 
     tracks = fetch_tracks_for_longform()
     if len(tracks) < 3:
-        print("수록 가능한 곡이 부족하여 종료합니다.")
+        print("수록 가능한 곡이 부족하여 종료합니다.", flush=True)
         exit(0)
 
     mp4_path, chapter_list = render_radio_longform(dj_profile, tracks)
-    upload_longform_to_youtube(mp4_path, dj_profile, tracks, chapter_list)
+    publish_release_and_notify_sheet(mp4_path, dj_profile, tracks, chapter_list)
