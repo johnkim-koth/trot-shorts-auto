@@ -3,9 +3,9 @@
 =============================================================================
 [라디오 인기 전문 DJ 버전 가로형 롱폼 자동 생성 & 업로드 엔진 - generate_longform.py]
 1. 남·여 DJ 일자별 자동 교대: KST 홀수일=남성 DJ(인준) / 짝수일=여성 DJ(선희)
-2. 4,000시간 시청시간 최적화: 6곡 묶음 라디오 매거진 (가수 프로필 + 앨범 소개 + 가사 낭독)
-3. 원곡 재생목록 & 구독 유도: 멘트·화면 배너·설명란 챕터·재생목록 직링크 완비
-4. 저작권 0% 내장 감성 BGM: 코드 생성 피아노/어쿠스틱 패드 연속 믹싱
+2. '가수 프로필' 시트 직결 연동: 본명·출생·소속사·데뷔·수상경력을 라디오 대본에 자동 반영
+3. 4,000시간 시청시간 최적화: 6곡 묶음 라디오 매거진 (가수 프로필 + 앨범 소개 + 가사 낭독)
+4. 원곡 재생목록 & 구독 유도: 멘트·화면 배너·설명란 챕터·재생목록 직링크 완비
 =============================================================================
 """
 
@@ -36,8 +36,11 @@ from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
+SPREADSHEET_ID = "1vF2VhijXr8Yu50E104DOi8GhhmKEmKefkeV7_uHixwk"
+
 CONFIG = {
-    "LATEST_CSV_URL": "https://docs.google.com/spreadsheets/d/1vF2VhijXr8Yu50E104DOi8GhhmKEmKefkeV7_uHixwk/export?format=csv&gid=0",
+    "SPREADSHEET_ID": SPREADSHEET_ID,
+    "LATEST_CSV_URL": f"https://docs.google.com/spreadsheets/d/{SPREADSHEET_ID}/export?format=csv&gid=0",
     "YT_CLIENT_ID": os.environ.get("YT_CLIENT_ID", "").strip(),
     "YT_CLIENT_SECRET": os.environ.get("YT_CLIENT_SECRET", "").strip(),
     "YT_REFRESH_TOKEN": os.environ.get("YT_REFRESH_TOKEN", "").strip(),
@@ -80,7 +83,7 @@ def get_daily_dj_profile():
             "rate": "-3%",
             "pitch": "-2Hz",
             "badge_text": "📻 트로트 명곡 라디오 | 오늘의 진행 : 남성 DJ 인준",
-            "theme_accent": (251, 191, 36)  # 따뜻한 골드
+            "theme_accent": (251, 191, 36)
         }
     else:
         return {
@@ -90,12 +93,64 @@ def get_daily_dj_profile():
             "rate": "-2%",
             "pitch": "+0Hz",
             "badge_text": "📻 트로트 명곡 라디오 | 오늘의 진행 : 여성 DJ 선희",
-            "theme_accent": (253, 164, 175)  # 포근한 로즈골드
+            "theme_accent": (253, 164, 175)
         }
 
-# 2. 시트에서 롱폼 라디오 매거진 수록곡 6곡 추출 (중복 제거)
+# 2. '가수 프로필' 탭 데이터 로드 및 라디오 멘트용 자연어 변환
+def load_singer_profiles_map():
+    profile_map = {}
+    url = f"https://docs.google.com/spreadsheets/d/{CONFIG['SPREADSHEET_ID']}/gviz/tq?tqx=out:csv&sheet={urllib.parse.quote('가수 프로필')}"
+    try:
+        res = requests.get(url, timeout=15)
+        res.encoding = "utf-8"
+        if res.status_code != 200:
+            return profile_map
+
+        rows = list(csv.reader(io.StringIO(res.text)))
+        for row in rows[1:]:
+            if len(row) < 2:
+                continue
+            singer = clean_display_name(row[0])
+            raw_info = str(row[1] or "").strip()
+            if not singer or not raw_info:
+                continue
+
+            # 키:값 라인 파싱 후 라디오 DJ 구어체 요약으로 변환
+            fields = {}
+            for line in raw_info.split("\n"):
+                line = line.strip()
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    k_clean = re.sub(r'\s+', '', k)
+                    v_clean = v.strip()
+                    if v_clean and "20XX" not in v_clean and v_clean != "솔로":
+                        fields[k_clean] = v_clean
+
+            sentences = []
+            if fields.get("출생"):
+                sentences.append(f"{fields['출생']} 출생으로")
+            if fields.get("소속사"):
+                sentences.append(f"현재 {fields['소속사']} 소속에서 활발히 활동 중이며")
+            if fields.get("데뷔"):
+                sentences.append(f"{fields['데뷔']}에 데뷔해 탄탄한 실력을 쌓아왔습니다.")
+            if fields.get("관련활동"):
+                sentences.append(f"주요 활동으로는 {fields['관련활동']} 등이 있습니다.")
+            if fields.get("수상/경력"):
+                sentences.append(f"또한 {fields['수상/경력']} 경력을 자랑하는 실력파 가수입니다.")
+
+            if sentences:
+                profile_map[singer] = f"가수 {singer} 님은 " + " ".join(sentences)
+    except Exception as e:
+        print(f"[안내] 가수 프로필 탭 로드 참고: {e}")
+
+    print(f"-> '가수 프로필' 탭에서 {len(profile_map)}명 프로필 매칭 준비 완료")
+    return profile_map
+
+# 3. 시트에서 롱폼 라디오 매거진 수록곡 6곡 추출 ('가수 프로필' + '최신곡' 결합)
 def fetch_tracks_for_longform():
     print("[1/5] 시트에서 라디오 매거진 수록곡을 수집합니다...")
+    profile_map = load_singer_profiles_map()
+
     res = requests.get(f"{CONFIG['LATEST_CSV_URL']}&_t={int(time.time())}", timeout=15)
     res.encoding = 'utf-8'
     rows = list(csv.reader(io.StringIO(res.text)))
@@ -127,23 +182,25 @@ def fetch_tracks_for_longform():
         seen_keys.add(key)
 
         story = extract_radio_story_from_html(raw_html, artist, title)
+        # '가수 프로필' 탭에 상세 정보가 있으면 최우선 적용
+        final_profile = profile_map.get(artist, story["profile"])
+
         candidates.append({
             "artist": artist,
             "title": title,
             "melon_url": melon_url,
             "post_url": post_url if post_url.startswith("http") else CONFIG["BLOG_URL"],
-            "profile_story": story["profile"],
+            "profile_story": final_profile,
             "album_story": story["album"],
             "lyrics_lines": story["lyrics"]
         })
 
-    # 최신 발행된 곡 우선으로 6곡 선택
     selected = candidates[-CONFIG["TRACK_COUNT"]:]
     selected.reverse()
     print(f"-> 총 {len(selected)}곡 선곡 완료: {', '.join([t['artist'] + '-' + t['title'] for t in selected])}")
     return selected
 
-# 3. 블로그 HTML(G열)에서 가수 프로필 · 앨범 소개 · 핵심 가사 추출
+# 4. 블로그 HTML(G열)에서 앨범 소개 · 핵심 가사 추출
 def extract_radio_story_from_html(html_text, artist, title):
     default_profile = (
         f"가수 {artist} 님은 깊은 감성과 탄탄한 가창력으로 5060 세대의 마음을 사로잡고 있는 실력파 트로트 아티스트입니다. "
@@ -169,13 +226,12 @@ def extract_radio_story_from_html(html_text, artist, title):
         paragraphs = []
         for p in soup.find_all(['p', 'li']):
             txt = re.sub(r'\s+', ' ', p.get_text()).strip()
-            if 28 <= len(txt) <= 220 and not any(x in txt for x in ("http", "tistory", "구독", "클릭")):
+            if 28 <= len(txt) <= 220 and not any(x in txt for x in ("http", "tistory", "구독", "클릭", "음원 안내")):
                 paragraphs.append(txt)
 
         profile_txt = paragraphs[0] if len(paragraphs) >= 1 else default_profile
-        album_txt = paragraphs[1] if len(paragraphs) >= 2 else default_album
+        album_txt = paragraphs[1] if len(paragraphs) >= 2 else (paragraphs[0] if len(paragraphs) == 1 else default_album)
 
-        # 핵심 가사 2줄 추출
         raw_lines = [re.sub(r'\s+', ' ', ln).strip() for ln in soup.get_text(separator="\n").split("\n")]
         blacklist = ("발매", "앨범", "작사", "작곡", "편곡", "멜론", "유튜브", "구독", "좋아요", "가사", "전문", "http", "tistory", "출처", "프로필")
         lyric_candidates = [
@@ -193,7 +249,7 @@ def extract_radio_story_from_html(html_text, artist, title):
     except Exception:
         return {"profile": default_profile, "album": default_album, "lyrics": default_lyrics}
 
-# 4. 멜론 고화질 앨범 자켓 확보
+# 5. 멜론 고화질 앨범 자켓 확보
 def get_album_jacket_image(artist, title, melon_url):
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
@@ -208,8 +264,7 @@ def get_album_jacket_image(artist, title, melon_url):
     except Exception:
         pass
 
-    fallback = Image.new("RGB", (600, 600), (35, 45, 68))
-    return fallback
+    return Image.new("RGB", (600, 600), (35, 45, 68))
 
 def load_font(size):
     for p in [
@@ -224,7 +279,7 @@ def load_font(size):
                 pass
     return ImageFont.load_default()
 
-# 5. 저작권 0% 감성 라디오 배경 BGM 생성기
+# 6. 저작권 0% 감성 라디오 배경 BGM 생성기
 def generate_radio_bgm(duration, sample_rate=44100):
     t = np.linspace(0, duration, int(sample_rate * duration), endpoint=False)
     chords = [
@@ -251,7 +306,7 @@ def generate_radio_bgm(duration, sample_rate=44100):
     stereo = np.column_stack((wave, wave))
     return AudioArrayClip(stereo, fps=sample_rate)
 
-# 6. Edge-TTS 라디오 DJ 음성 생성
+# 7. Edge-TTS 라디오 DJ 음성 생성
 async def _tts_async(text, voice, rate, pitch, out_path):
     comm = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
     await comm.save(out_path)
@@ -259,7 +314,7 @@ async def _tts_async(text, voice, rate, pitch, out_path):
 def synthesize_dj_voice(text, dj, out_path):
     asyncio.run(_tts_async(text, dj["voice"], dj["rate"], dj["pitch"], out_path))
 
-# 7. 가로형(1920x1080) 라디오 매거진 씬 프레임 제작
+# 8. 가로형(1920x1080) 라디오 매거진 씬 프레임 제작
 def build_radio_scene_image(dj, tracks, active_idx, mode="TRACK"):
     W, H = CONFIG["VIDEO_W"], CONFIG["VIDEO_H"]
     current_track = tracks[active_idx]
@@ -308,7 +363,7 @@ def build_radio_scene_image(dj, tracks, active_idx, mode="TRACK"):
     if mode == "OPENING":
         draw.text((620, 200), f"🎙️ {dj['dj_name']}의 트로트 명곡 라운지 오프닝", font=f_title, fill=(255, 255, 255), anchor="lm")
         intro_lines = [
-            "오늘 준비한 6명의 명품 트로트 가수 이야기와 앨범 해설을 들려드립니다.",
+            "오늘 준비한 6명의 명품 트로트 가수 프로필과 앨범 해설을 들려드립니다.",
             "소개해 드리는 모든 곡의 공식 원곡 라이브와 풀버전 음원은",
             "채널 홈 [재생목록] 탭에서 연속으로 바로 시청하실 수 있습니다.",
             "편안한 마음으로 끝까지 함께해 주시고 [구독]과 [좋아요] 부탁드립니다!"
@@ -348,7 +403,7 @@ def build_radio_scene_image(dj, tracks, active_idx, mode="TRACK"):
     canvas.save(out_img, "PNG")
     return out_img
 
-# 8. 전체 라디오 롱폼 렌더링 및 유튜브 챕터(타임스탬프) 생성
+# 9. 전체 라디오 롱폼 렌더링 및 유튜브 챕터(타임스탬프) 생성
 def render_radio_longform(dj, tracks):
     print(f"[2/5] {dj['dj_name']}({dj['gender']}) 버전 오디오 및 가로형 롱폼 렌더링 시작...")
     clips = []
@@ -379,7 +434,7 @@ def render_radio_longform(dj, tracks):
     chapters.append(f"{format_ts(current_sec)} {dj['dj_name']} 오프닝 & 오늘의 선곡 안내")
     current_sec += op_dur
 
-    # 2) 곡별 라디오 코너 (가수 프로필 + 앨범 소개 + 가사 낭독 + 원곡 재생목록 안내)
+    # 2) 곡별 라디오 코너
     for idx, tr in enumerate(tracks):
         print(f"   - [{idx+1}/{len(tracks)}] {tr['artist']} - {tr['title']} 라디오 코너 생성 중...")
         track_script = (
@@ -406,7 +461,7 @@ def render_radio_longform(dj, tracks):
     closing_script = (
         f"오늘 {dj['dj_name']}와 함께한 트로트 명곡 라운지, 어떠셨나요? "
         f"오늘 소개해 드린 모든 쇼츠와 앨범의 원곡 무대는 채널 홈 재생목록에서 언제든 다시 시청하실 수 있습니다. "
-        f"내일은 또 다른 매력의 DJ가 찾아올 예정이니, 구독과 좋아요 꼭 눌러주세요. 감사합니다."
+        f"다음 방송에서는 또 다른 매력의 DJ가 찾아올 예정이니, 구독과 좋아요 꼭 눌러주세요. 감사합니다."
     )
     cl_mp3 = "/tmp/dj_closing.mp3"
     synthesize_dj_voice(closing_script, dj, cl_mp3)
@@ -438,7 +493,7 @@ def render_radio_longform(dj, tracks):
     print(f"-> [롱폼 렌더링 완료] 총 길이 {total_dur/60:.1f}분 ({out_mp4})")
     return out_mp4, chapters
 
-# 9. 유튜브 롱폼 업로드
+# 10. 유튜브 롱폼 업로드
 def upload_longform_to_youtube(mp4_path, dj, tracks, chapters):
     if not all([CONFIG["YT_CLIENT_ID"], CONFIG["YT_CLIENT_SECRET"], CONFIG["YT_REFRESH_TOKEN"]]):
         print("-> [경고] YouTube API 인증 정보가 비어 있습니다.")
@@ -469,7 +524,7 @@ def upload_longform_to_youtube(mp4_path, dj, tracks, chapters):
         f"오늘의 출연 가수: {', '.join([t['artist'] for t in tracks])}\n\n"
         f"🎧 [원곡 풀버전 시청 안내]\n"
         f"방송에서 소개해 드린 모든 앨범의 공식 원곡 무대와 전체 음원은 저희 채널 홈 [재생목록] 탭의 '🎧 쇼츠에서 소개한 트로트 원곡 모음'에서 바로 연속 시청하실 수 있습니다!\n\n"
-        f"❤️ 매일 남·여 전문 DJ가 번갈아 전해드리는 명품 트로트 이야기를 놓치지 않으시려면 [구독]과 [좋아요]를 눌러주세요!\n\n"
+        f"❤️ 남·여 전문 DJ가 번갈아 전해드리는 명품 트로트 이야기를 놓치지 않으시려면 [구독]과 [좋아요]를 눌러주세요!\n\n"
         f"⏱️ 방송 순서 (타임스탬프 클릭 시 바로 이동):\n"
         f"{chapter_text}\n\n"
         f"📖 수록곡 전체 가사 및 가수 상세 프로필 보기:\n"
