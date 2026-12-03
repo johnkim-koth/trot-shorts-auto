@@ -6,8 +6,11 @@ on:
     - cron: '0 11 * * 2,5'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build-and-upload-longform:
+  build-and-queue-longform:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -26,12 +29,10 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip
-          pip install requests beautifulsoup4 pillow edge-tts moviepy numpy google-auth google-api-python-client
+          pip install requests beautifulsoup4 pillow edge-tts moviepy numpy
 
       - name: Run Radio DJ Longform Generator
         env:
-          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
-          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
-          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python generate_longform.py
+          python -u generate_longform.py
