@@ -4,7 +4,7 @@
 [라디오 인기 전문 DJ 버전 가로형 롱폼 자동 생성 & 업로드 엔진 - generate_longform.py]
 1. 남·여 DJ 일자별 자동 교대: KST 홀수일=남성 DJ(인준) / 짝수일=여성 DJ(선희)
 2. '가수 프로필' 시트 직결 연동: 본명·출생·소속사·데뷔·수상경력을 라디오 대본에 자동 반영
-3. 4,000시간 시청시간 최적화: 6곡 묶음 라디오 매거진 (가수 프로필 + 앨범 소개 + 가사 낭독)
+3. MoviePy v1/v2 Duration 완벽 고정: CompositeAudioClip 및 병합 비디오 duration 강제 보장
 4. 원곡 재생목록 & 구독 유도: 멘트·화면 배너·설명란 챕터·재생목록 직링크 완비
 =============================================================================
 """
@@ -52,7 +52,8 @@ CONFIG = {
 }
 
 def set_clip_duration(clip, dur):
-    dur = float(dur)
+    """moviepy v1/v2 모두 오디오·비디오 클립의 duration 속성을 100% 보장"""
+    dur = round(float(dur), 3)
     if hasattr(clip, "with_duration"):
         clip = clip.with_duration(dur)
     elif hasattr(clip, "set_duration"):
@@ -64,6 +65,21 @@ def set_clip_audio(clip, audio_clip):
     if hasattr(clip, "with_audio"):
         return clip.with_audio(audio_clip)
     return clip.set_audio(audio_clip)
+
+def clip_subclip(clip, start_t, end_t):
+    if hasattr(clip, "subclipped"):
+        return clip.subclipped(start_t, end_t)
+    return clip.subclip(start_t, end_t)
+
+def load_safe_audio(mp3_path, pad_sec=1.0):
+    """MP3 EOF 초과 읽기를 방지하고 정확한 duration이 설정된 오디오 클립 반환"""
+    raw = AudioFileClip(mp3_path)
+    safe_voice_dur = round(max(float(raw.duration) - 0.05, 1.5), 3)
+    trimmed = clip_subclip(raw, 0, safe_voice_dur)
+    total_scene_dur = round(safe_voice_dur + pad_sec, 3)
+    comp = CompositeAudioClip([trimmed])
+    comp = set_clip_duration(comp, total_scene_dur)
+    return comp, total_scene_dur
 
 def clean_display_name(text):
     cleaned = re.sub(r'\s*[\(\[\{][^\)\]\}]*[\)\]\}]', '', str(text)).strip()
@@ -115,7 +131,6 @@ def load_singer_profiles_map():
             if not singer or not raw_info:
                 continue
 
-            # 키:값 라인 파싱 후 라디오 DJ 구어체 요약으로 변환
             fields = {}
             for line in raw_info.split("\n"):
                 line = line.strip()
@@ -182,7 +197,6 @@ def fetch_tracks_for_longform():
         seen_keys.add(key)
 
         story = extract_radio_story_from_html(raw_html, artist, title)
-        # '가수 프로필' 탭에 상세 정보가 있으면 최우선 적용
         final_profile = profile_map.get(artist, story["profile"])
 
         candidates.append({
@@ -279,9 +293,11 @@ def load_font(size):
                 pass
     return ImageFont.load_default()
 
-# 6. 저작권 0% 감성 라디오 배경 BGM 생성기
+# 6. 저작권 0% 감성 라디오 배경 BGM 생성기 (duration 강제 고정)
 def generate_radio_bgm(duration, sample_rate=44100):
-    t = np.linspace(0, duration, int(sample_rate * duration), endpoint=False)
+    dur = round(float(duration), 3)
+    num_samples = int(sample_rate * dur)
+    t = np.linspace(0, dur, num_samples, endpoint=False)
     chords = [
         [220.00, 261.63, 329.63, 440.00],  # Am
         [174.61, 220.00, 261.63, 349.23],  # F
@@ -304,7 +320,8 @@ def generate_radio_bgm(duration, sample_rate=44100):
 
     wave = (wave * 0.14).astype(np.float32)
     stereo = np.column_stack((wave, wave))
-    return AudioArrayClip(stereo, fps=sample_rate)
+    bgm_clip = AudioArrayClip(stereo, fps=sample_rate)
+    return set_clip_duration(bgm_clip, dur)
 
 # 7. Edge-TTS 라디오 DJ 음성 생성
 async def _tts_async(text, voice, rate, pitch, out_path):
@@ -374,7 +391,6 @@ def build_radio_scene_image(dj, tracks, active_idx, mode="TRACK"):
         draw.text((620, 185), f"0{active_idx + 1}. {current_track['title']}", font=f_title, fill=(255, 255, 255), anchor="lm")
         draw.text((620, 245), f"가수 : {current_track['artist']}", font=f_artist, fill=dj["theme_accent"], anchor="lm")
 
-        # 프로필 & 앨범 해설 요약 박스
         draw.rounded_rectangle([615, 290, 1830, 620], radius=18, fill=(32, 43, 70))
         draw.text((645, 325), "👤 가수 프로필 & 앨범 소개", font=f_top, fill=(147, 197, 253), anchor="lm")
 
@@ -383,13 +399,12 @@ def build_radio_scene_image(dj, tracks, active_idx, mode="TRACK"):
         for i, line in enumerate(wrapped_story):
             draw.text((645, 375 + i * 45), line, font=f_body, fill=(240, 244, 255), anchor="lm")
 
-        # 핵심 가사 감상 박스
         draw.rounded_rectangle([615, 650, 1830, 915], radius=18, fill=(38, 28, 48), outline=dj["theme_accent"], width=2)
         draw.text((645, 690), "✍️ 오늘의 감성 핵심 가사", font=f_top, fill=dj["theme_accent"], anchor="lm")
         draw.text((645, 760), f"“ {current_track['lyrics_lines'][0]} ”", font=f_lyric, fill=(255, 255, 255), anchor="lm")
         draw.text((645, 830), f"“ {current_track['lyrics_lines'][1]} ”", font=f_lyric, fill=(255, 240, 180), anchor="lm")
 
-    # 하단 고정 전환 배너 (원곡 재생목록 시청 유도 + 구독 안내)
+    # 하단 고정 전환 배너
     draw.rounded_rectangle([50, 980, 1870, 1045], radius=16, fill=(190, 30, 50))
     draw.text(
         (960, 1012),
@@ -403,7 +418,7 @@ def build_radio_scene_image(dj, tracks, active_idx, mode="TRACK"):
     canvas.save(out_img, "PNG")
     return out_img
 
-# 9. 전체 라디오 롱폼 렌더링 및 유튜브 챕터(타임스탬프) 생성
+# 9. 전체 라디오 롱폼 렌더링 및 유튜브 챕터(타임스탬프) 생성 (Duration 100% 강제 고정)
 def render_radio_longform(dj, tracks):
     print(f"[2/5] {dj['dj_name']}({dj['gender']}) 버전 오디오 및 가로형 롱폼 렌더링 시작...")
     clips = []
@@ -426,10 +441,10 @@ def render_radio_longform(dj, tracks):
     )
     op_mp3 = "/tmp/dj_opening.mp3"
     synthesize_dj_voice(opening_script, dj, op_mp3)
-    op_audio = AudioFileClip(op_mp3)
-    op_dur = round(float(op_audio.duration) + 1.0, 2)
+    op_audio, op_dur = load_safe_audio(op_mp3, pad_sec=1.0)
     op_img = build_radio_scene_image(dj, tracks, 0, mode="OPENING")
     op_clip = set_clip_audio(set_clip_duration(ImageClip(op_img), op_dur), op_audio)
+    op_clip = set_clip_duration(op_clip, op_dur)
     clips.append(op_clip)
     chapters.append(f"{format_ts(current_sec)} {dj['dj_name']} 오프닝 & 오늘의 선곡 안내")
     current_sec += op_dur
@@ -447,11 +462,11 @@ def render_radio_longform(dj, tracks):
         )
         tr_mp3 = f"/tmp/dj_track_{idx}.mp3"
         synthesize_dj_voice(track_script, dj, tr_mp3)
-        tr_audio = AudioFileClip(tr_mp3)
-        tr_dur = round(float(tr_audio.duration) + 1.2, 2)
+        tr_audio, tr_dur = load_safe_audio(tr_mp3, pad_sec=1.2)
 
         tr_img = build_radio_scene_image(dj, tracks, idx, mode="TRACK")
         tr_clip = set_clip_audio(set_clip_duration(ImageClip(tr_img), tr_dur), tr_audio)
+        tr_clip = set_clip_duration(tr_clip, tr_dur)
         clips.append(tr_clip)
 
         chapters.append(f"{format_ts(current_sec)} {idx + 1}. {tr['artist']} - {tr['title']} (프로필 & 앨범 소개)")
@@ -465,19 +480,27 @@ def render_radio_longform(dj, tracks):
     )
     cl_mp3 = "/tmp/dj_closing.mp3"
     synthesize_dj_voice(closing_script, dj, cl_mp3)
-    cl_audio = AudioFileClip(cl_mp3)
-    cl_dur = round(float(cl_audio.duration) + 1.5, 2)
+    cl_audio, cl_dur = load_safe_audio(cl_mp3, pad_sec=1.5)
     cl_img = build_radio_scene_image(dj, tracks, len(tracks) - 1, mode="OPENING")
     cl_clip = set_clip_audio(set_clip_duration(ImageClip(cl_img), cl_dur), cl_audio)
+    cl_clip = set_clip_duration(cl_clip, cl_dur)
     clips.append(cl_clip)
     chapters.append(f"{format_ts(current_sec)} {dj['dj_name']} 클로징 & 원곡 재생목록 안내")
+    current_sec += cl_dur
 
     print("[3/5] 전체 트랙 병합 및 감성 라디오 배경 BGM 믹싱 중...")
+    total_dur = round(current_sec, 3)
     merged_video = concatenate_videoclips(clips, method="compose")
-    total_dur = float(merged_video.duration)
+    merged_video = set_clip_duration(merged_video, total_dur)
+
     bgm_audio = generate_radio_bgm(total_dur)
-    final_audio = CompositeAudioClip([bgm_audio, merged_video.audio])
+    voice_track = set_clip_duration(merged_video.audio, total_dur)
+
+    final_audio = CompositeAudioClip([bgm_audio, voice_track])
+    final_audio = set_clip_duration(final_audio, total_dur)
+
     final_video = set_clip_audio(merged_video, final_audio)
+    final_video = set_clip_duration(final_video, total_dur)
 
     out_mp4 = "/tmp/radio_longform.mp4"
     final_video.write_videofile(
@@ -485,6 +508,7 @@ def render_radio_longform(dj, tracks):
         fps=CONFIG["FPS"],
         codec="libx264",
         audio_codec="aac",
+        audio_fps=44100,
         preset="ultrafast",
         threads=2,
         logger=None
